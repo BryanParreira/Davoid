@@ -8,12 +8,12 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/bryanparreira/davoid/internal/engagement"
 	"github.com/bryanparreira/davoid/internal/modules/ui"
+	"github.com/bryanparreira/davoid/internal/nmaputil"
 	"github.com/bryanparreira/davoid/internal/targets"
 	"github.com/bryanparreira/davoid/internal/vault"
 )
@@ -57,15 +57,16 @@ func Run() error {
 	ui.Info(fmt.Sprintf("Phase 1/6 · Reconnaissance → %s", target))
 	ui.Divider()
 
-	scanOutput := runNmap(target)
-	if scanOutput == "" {
+	scan, err := nmaputil.Run(target, []string{"-sV", "-O", "-T4", "--open", "-p-"})
+	if err != nil || scan == nil {
 		ui.Fail("Nmap failed or not installed. Install: sudo apt install nmap")
 		return nil
 	}
+	scanOutput := scan.Raw
 	fmt.Println(ui.Dim.Render(truncate(scanOutput, 2000)))
 
-	openPorts := extractPorts(scanOutput)
-	serviceMap := extractServices(scanOutput)
+	openPorts := scan.OpenPorts()
+	serviceMap := scan.ServiceMap()
 	ui.Success(fmt.Sprintf("Phase 1 complete — %d open port(s): %s", len(openPorts), strings.Join(openPorts, ", ")))
 
 	if eng != nil {
@@ -74,7 +75,7 @@ func Run() error {
 			scanOutput, "INFO", strings.Join(openPorts, ","))
 
 		// Auto-save discovered host to targets
-		targets.Save(eng.ID, target, "", detectOS(scanOutput), openPorts)
+		targets.Save(eng.ID, target, "", scan.PrimaryOS(), openPorts)
 	}
 
 	// ── Phase 2: Service-Specific Probes ────────────────────────────────────
@@ -676,66 +677,6 @@ func buildReport(target string, ports []string, serviceMap map[string]string, pr
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-func runNmap(target string) string {
-	if _, err := exec.LookPath("nmap"); err != nil {
-		return ""
-	}
-	out, _ := exec.Command("nmap", "-sV", "-T4", "--open", "-p-", target).CombinedOutput()
-	return string(out)
-}
-
-func extractPorts(output string) []string {
-	var ports []string
-	for _, line := range strings.Split(output, "\n") {
-		if (strings.Contains(line, "/tcp") || strings.Contains(line, "/udp")) &&
-			strings.Contains(line, "open") {
-			parts := strings.Fields(line)
-			if len(parts) > 0 {
-				ports = append(ports, parts[0])
-			}
-		}
-	}
-	return ports
-}
-
-// extractServices parses nmap -sV output: "80/tcp  open  http  nginx 1.18.0" → map["80"]="nginx 1.18.0"
-func extractServices(output string) map[string]string {
-	svcMap := map[string]string{}
-	for _, line := range strings.Split(output, "\n") {
-		if (!strings.Contains(line, "/tcp") && !strings.Contains(line, "/udp")) ||
-			!strings.Contains(line, "open") {
-			continue
-		}
-		parts := strings.Fields(line)
-		if len(parts) < 4 {
-			continue
-		}
-		portNum := strings.Split(parts[0], "/")[0]
-		// parts[2] = service name, parts[3...] = version
-		svc := parts[2]
-		if len(parts) > 3 {
-			svc = parts[2] + " " + strings.Join(parts[3:], " ")
-		}
-		svcMap[portNum] = strings.TrimSpace(svc)
-	}
-	return svcMap
-}
-
-func detectOS(output string) string {
-	lower := strings.ToLower(output)
-	switch {
-	case strings.Contains(lower, "windows"):
-		return "Windows"
-	case strings.Contains(lower, "linux"):
-		return "Linux"
-	case strings.Contains(lower, "freebsd"):
-		return "FreeBSD"
-	case strings.Contains(lower, "darwin") || strings.Contains(lower, "mac os"):
-		return "macOS"
-	}
-	return ""
-}
 
 func buildAIContext(target, scanOutput string, probes []probeResult) string {
 	var sb strings.Builder

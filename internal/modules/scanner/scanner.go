@@ -2,69 +2,17 @@ package scanner
 
 import (
 	"encoding/json"
-	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/bryanparreira/davoid/internal/engagement"
 	"github.com/bryanparreira/davoid/internal/modules/ui"
+	"github.com/bryanparreira/davoid/internal/nmaputil"
 	"github.com/bryanparreira/davoid/internal/targets"
 )
-
-type nmapRun struct {
-	Hosts []nmapHost `xml:"host"`
-}
-
-type nmapHost struct {
-	Addresses []nmapAddr    `xml:"address"`
-	Ports     nmapPorts     `xml:"ports"`
-	OS        nmapOS        `xml:"os"`
-	Status    nmapHostStatus `xml:"status"`
-}
-
-type nmapHostStatus struct {
-	State string `xml:"state,attr"`
-}
-
-type nmapAddr struct {
-	Addr     string `xml:"addr,attr"`
-	AddrType string `xml:"addrtype,attr"`
-}
-
-type nmapPorts struct {
-	Ports []nmapPort `xml:"port"`
-}
-
-type nmapPort struct {
-	Protocol string      `xml:"protocol,attr"`
-	PortID   int         `xml:"portid,attr"`
-	State    nmapState   `xml:"state"`
-	Service  nmapService `xml:"service"`
-}
-
-type nmapState struct {
-	State string `xml:"state,attr"`
-}
-
-type nmapService struct {
-	Name    string `xml:"name,attr"`
-	Product string `xml:"product,attr"`
-	Version string `xml:"version,attr"`
-}
-
-type nmapOS struct {
-	Matches []nmapOSMatch `xml:"osmatch"`
-}
-
-type nmapOSMatch struct {
-	Name     string `xml:"name,attr"`
-	Accuracy string `xml:"accuracy,attr"`
-}
 
 type nvdResponse struct {
 	Vulnerabilities []struct {
@@ -89,7 +37,7 @@ type nvdResponse struct {
 func Run() error {
 	ui.Header("Net-Mapper — Nmap Tactical Orchestrator")
 
-	if _, err := exec.LookPath("nmap"); err != nil {
+	if !nmaputil.Available() {
 		ui.Fail("nmap not found. Install: brew install nmap (macOS) or apt install nmap (Linux)")
 		return nil
 	}
@@ -122,45 +70,37 @@ func Run() error {
 	ui.Info(fmt.Sprintf("Scanning %s — this may take a while...", target))
 	fmt.Println()
 
-	tmpFile := fmt.Sprintf("/tmp/davoid_scan_%d.xml", time.Now().Unix())
-	defer os.Remove(tmpFile)
-
-	cmdArgs := append(args[scanType], "-oX", tmpFile, target)
-	cmd := exec.Command("nmap", cmdArgs...)
-
-	done := make(chan error, 1)
-	go func() { done <- cmd.Run() }()
+	type scanDone struct {
+		res *nmaputil.Result
+		err error
+	}
+	done := make(chan scanDone, 1)
+	go func() {
+		res, err := nmaputil.Run(target, args[scanType])
+		done <- scanDone{res, err}
+	}()
 
 	spin := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 	i := 0
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+
+	var scan *nmaputil.Result
 loop:
 	for {
 		select {
-		case err := <-done:
+		case d := <-done:
 			fmt.Print("\r\033[K")
-			if err != nil {
-				ui.Fail(fmt.Sprintf("nmap error: %v", err))
+			if d.err != nil {
+				ui.Fail(fmt.Sprintf("nmap error: %v", d.err))
 				return nil
 			}
+			scan = d.res
 			break loop
 		case <-ticker.C:
 			fmt.Printf("\r  %s  Scanning %s...", spin[i%len(spin)], target)
 			i++
 		}
-	}
-
-	data, err := os.ReadFile(tmpFile)
-	if err != nil {
-		ui.Fail("Could not read scan output.")
-		return nil
-	}
-
-	var run nmapRun
-	if err := xml.Unmarshal(data, &run); err != nil {
-		ui.Fail(fmt.Sprintf("XML parse error: %v", err))
-		return nil
 	}
 
 	fmt.Println()
@@ -170,46 +110,32 @@ loop:
 
 	eng, _ := engagement.Active()
 
-	for _, host := range run.Hosts {
-		if host.Status.State != "up" {
-			continue
-		}
-
-		ip := ""
-		for _, a := range host.Addresses {
-			if a.AddrType == "ipv4" || a.AddrType == "ipv6" {
-				ip = a.Addr
-			}
-		}
-
+	for _, host := range scan.Hosts {
 		fmt.Println()
-		fmt.Printf("  %s  %s\n", ui.Green.Render("HOST"), ui.Bold.Render(ip))
+		fmt.Printf("  %s  %s\n", ui.Green.Render("HOST"), ui.Bold.Render(host.IP))
 
-		if len(host.OS.Matches) > 0 {
-			fmt.Printf("  %s  %s\n", ui.Cyan.Render("OS  "), host.OS.Matches[0].Name)
+		if host.OS != "" {
+			fmt.Printf("  %s  %s\n", ui.Cyan.Render("OS  "), host.OS)
 		}
 
-		for _, p := range host.Ports.Ports {
-			if p.State.State != "open" {
-				continue
-			}
-			svc := p.Service.Name
-			if p.Service.Product != "" {
-				svc = p.Service.Product
-				if p.Service.Version != "" {
-					svc += " " + p.Service.Version
+		for _, p := range host.Ports {
+			svc := p.Service
+			if p.Product != "" {
+				svc = p.Product
+				if p.Version != "" {
+					svc += " " + p.Version
 				}
 			}
 			fmt.Printf("    %s/%s  %s  %s\n",
-				ui.Yellow.Render(fmt.Sprintf("%d", p.PortID)),
-				p.Protocol,
+				ui.Yellow.Render(fmt.Sprintf("%d", p.Port)),
+				p.Proto,
 				ui.Green.Render("open"),
 				svc,
 			)
 
 			// CVE lookup for versioned services
-			if p.Service.Product != "" && p.Service.Version != "" {
-				cves := lookupCVE(p.Service.Product, p.Service.Version)
+			if p.Product != "" && p.Version != "" {
+				cves := lookupCVE(p.Product, p.Version)
 				for _, c := range cves {
 					fmt.Printf("      %s  %s  %s\n",
 						ui.Red.Render(c.id),
@@ -225,8 +151,8 @@ loop:
 						} else if c.score >= 4.0 {
 							sev = "MEDIUM"
 						}
-						engagement.LogFinding(eng.ID, "scanner", ip,
-							fmt.Sprintf("%s on port %d/%s — %s", c.id, p.PortID, p.Protocol, svc),
+						engagement.LogFinding(eng.ID, "scanner", host.IP,
+							fmt.Sprintf("%s on port %d/%s — %s", c.id, p.Port, p.Proto, svc),
 							c.desc, sev, c.id)
 					}
 				}
@@ -236,33 +162,15 @@ loop:
 
 	// Save discovered hosts to target inventory
 	if eng != nil {
-		for _, host := range run.Hosts {
-			if host.Status.State != "up" {
+		for _, host := range scan.Hosts {
+			if host.IP == "" {
 				continue
 			}
-			ip := ""
-			hostname := ""
-			osName := ""
-			for _, a := range host.Addresses {
-				if a.AddrType == "ipv4" || a.AddrType == "ipv6" {
-					ip = a.Addr
-				}
-				if a.AddrType == "mac" {
-					hostname = a.Addr
-				}
-			}
-			if len(host.OS.Matches) > 0 {
-				osName = host.OS.Matches[0].Name
-			}
 			var ports []string
-			for _, p := range host.Ports.Ports {
-				if p.State.State == "open" {
-					ports = append(ports, fmt.Sprintf("%d/%s", p.PortID, p.Protocol))
-				}
+			for _, p := range host.Ports {
+				ports = append(ports, fmt.Sprintf("%d/%s", p.Port, p.Proto))
 			}
-			if ip != "" {
-				targets.Save(eng.ID, ip, hostname, osName, ports)
-			}
+			targets.Save(eng.ID, host.IP, host.MAC, host.OS, ports)
 		}
 
 		// Show network map

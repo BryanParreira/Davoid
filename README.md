@@ -52,7 +52,15 @@ Davoid is a **single-binary red team engagement platform** built entirely in Go.
 curl -fsSL https://raw.githubusercontent.com/BryanParreira/Davoid/main/install.sh | bash
 ```
 
-Auto-detects OS + architecture, downloads the correct binary, verifies SHA256, installs to PATH.
+Auto-detects OS + architecture, downloads the correct binary, verifies SHA256, installs to PATH. Only asks for `sudo` if the target directory actually needs it.
+
+Piping a script straight into `bash` means trusting it sight-unseen. If you'd rather read it first:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/BryanParreira/Davoid/main/install.sh -o install.sh
+less install.sh   # read it
+bash install.sh
+```
 
 ### Manual download
 
@@ -287,6 +295,7 @@ davoid run <module-key>           Run any module directly (no TUI)
 davoid modules                    List all available modules
 davoid doctor                     Check external tool dependencies
 davoid version                    Print version
+davoid update [-y|--yes]          Check for and install the latest release
 ```
 
 **TUI keyboard shortcuts:**

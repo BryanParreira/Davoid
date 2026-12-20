@@ -752,7 +752,11 @@ func buildAIContext(target, scanOutput string, probes []probeResult) string {
 
 func checkOllama(baseURL string) bool {
 	resp, err := client.Get(baseURL + "/api/tags")
-	return err == nil && resp.StatusCode == 200
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == 200
 }
 
 func queryOllama(baseURL, model, prompt string) string {

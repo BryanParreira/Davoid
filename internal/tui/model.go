@@ -167,6 +167,8 @@ type Model struct {
 	vpn            string
 	latestVersion  string
 	updating       bool
+	updateConfirm  bool // awaiting y/n before an update actually starts
+	updateCheckErr bool // last background update check failed to reach GitHub
 	updateLines    []string // full scrollback of update messages
 	updateCh       <-chan string
 	activeEng      *engagement.Engagement
@@ -562,7 +564,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case updateCheckMsg:
-		if updater.IsNewer(m.version, msg.latest) {
+		if msg.latest == "" {
+			m.updateCheckErr = true
+		} else if updater.IsNewer(m.version, msg.latest) {
 			m.latestVersion = msg.latest
 		}
 		return m, nil
@@ -727,6 +731,18 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// ── Main Menu ─────────────────────────────────────────────────────────
 	case stateMenu:
+		if m.updateConfirm {
+			switch key {
+			case "y", "Y":
+				m.updateConfirm = false
+				m.updating = true
+				m.updateLines = []string{"Connecting..."}
+				return m, startUpdate(m.latestVersion)
+			default:
+				m.updateConfirm = false
+				return m, nil
+			}
+		}
 		switch key {
 		case "up", "k":
 			if m.menuCursor > 0 {
@@ -781,9 +797,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.state = stateHelp
 		case "u", "U":
 			if m.latestVersion != "" && !m.updating {
-				m.updating = true
-				m.updateLines = []string{"Connecting..."}
-				return m, startUpdate(m.latestVersion)
+				m.updateConfirm = true
 			}
 		case "q", "Q":
 			return m, tea.Quit
@@ -1840,8 +1854,12 @@ func (m Model) viewMainMenu() string {
 		}
 		sb.WriteString("  " + badge)
 	}
-	if m.latestVersion != "" {
+	if m.updateConfirm {
+		sb.WriteString("  " + StyleWarning.Render("Install "+m.latestVersion+"? [y/N]"))
+	} else if m.latestVersion != "" {
 		sb.WriteString("  " + StyleWarning.Render("update: "+m.latestVersion+" [U]"))
+	} else if m.updateCheckErr {
+		sb.WriteString("  " + StyleHelp.Render("update check failed — no connection to GitHub"))
 	}
 	sb.WriteString("\n")
 
@@ -2828,11 +2846,11 @@ func (m Model) viewDashboard() string {
 			Render(opsecStyle.Render(m.opsecLabel) + "\n" + StyleDashboardLabel.Render("OPSEC"))
 	}
 
-	row2 := hostsB + "  " + credsB + "  " + notesB
+	row2Parts := []string{hostsB, "  ", credsB, "  ", notesB}
 	if opsecStr != "" {
-		row2 += "  " + opsecStr
+		row2Parts = append(row2Parts, "  ", opsecStr)
 	}
-	sb.WriteString("  " + row2 + "\n\n")
+	sb.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, row2Parts...) + "\n\n")
 
 	// ── Recent findings ────────────────────────────────────────────────────
 	if len(m.dashStats.recentFindings) > 0 {

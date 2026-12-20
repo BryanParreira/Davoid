@@ -27,6 +27,7 @@ import (
 	"github.com/bryanparreira/davoid/internal/targets"
 	"github.com/bryanparreira/davoid/internal/templates"
 	"github.com/bryanparreira/davoid/internal/tui"
+	"github.com/bryanparreira/davoid/internal/updater"
 	"github.com/bryanparreira/davoid/internal/vault"
 )
 
@@ -295,6 +296,42 @@ var versionCmd = &cobra.Command{
 	Short: "Print version",
 	Run: func(cmd *cobra.Command, args []string) {
 		fmt.Printf("davoid v%s\n", version)
+	},
+}
+
+var updateYes bool
+
+var updateCmd = &cobra.Command{
+	Use:   "update",
+	Short: "Check for and install the latest davoid release",
+	Run: func(cmd *cobra.Command, args []string) {
+		fmt.Println("Checking for updates...")
+		latest := updater.CheckLatest()
+		if latest == "" {
+			fmt.Println("Could not reach GitHub to check for updates. Check your network and try again.")
+			os.Exit(1)
+		}
+		if !updater.IsNewer(version, latest) {
+			fmt.Printf("Already up to date (v%s).\n", version)
+			return
+		}
+
+		fmt.Printf("New version available: v%s → %s\n", version, latest)
+		if !updateYes {
+			fmt.Print("Install it now? [y/N] ")
+			reader := bufio.NewReader(os.Stdin)
+			answer, _ := reader.ReadString('\n')
+			answer = strings.ToLower(strings.TrimSpace(answer))
+			if answer != "y" && answer != "yes" {
+				fmt.Println("Update cancelled.")
+				return
+			}
+		}
+
+		ch := updater.Update(latest)
+		for line := range ch {
+			fmt.Println(line)
+		}
 	},
 }
 
@@ -1272,6 +1309,8 @@ func init() {
 	exportCmd.Flags().String("password", "", "Encrypt snapshot with AES-256 password")
 	importCmd.Flags().String("password", "", "Decryption password (if snapshot was encrypted)")
 
+	updateCmd.Flags().BoolVarP(&updateYes, "yes", "y", false, "Install without confirmation")
+
 	rootCmd.AddCommand(
 		newCmd, listCmd, reportCmd, findingCmd,
 		versionCmd, modulesCmd, runCmd, doctorCmd,
@@ -1284,6 +1323,7 @@ func init() {
 		templateCmd,
 		exportCmd,
 		importCmd,
+		updateCmd,
 	)
 }
 

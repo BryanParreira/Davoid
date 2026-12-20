@@ -1,9 +1,17 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 REPO="BryanParreira/Davoid"
 BINARY="davoid"
 BASE_URL="https://github.com/${REPO}/releases/latest/download"
+CURL_OPTS=(--proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 --fail --show-error --location)
+
+TMP=""
+TMP_CHECKSUMS=""
+cleanup() {
+  rm -f "$TMP" "$TMP_CHECKSUMS"
+}
+trap cleanup EXIT INT TERM
 
 # ── Detect OS ────────────────────────────────────────────────────────────────
 OS="$(uname -s)"
@@ -49,27 +57,27 @@ else
 fi
 
 # ── Download ─────────────────────────────────────────────────────────────────
-TMP="$(mktemp)"
-TMP_CHECKSUMS="$(mktemp)"
+TMP="$(mktemp "${TMPDIR:-/tmp}/davoid-install.XXXXXX")"
+TMP_CHECKSUMS="$(mktemp "${TMPDIR:-/tmp}/davoid-checksums.XXXXXX")"
 
 echo "[*] Downloading ${ASSET}..."
-curl -fsSL "${BASE_URL}/${ASSET}" -o "$TMP"
-if [ $? -ne 0 ]; then
+if ! curl "${CURL_OPTS[@]}" "${BASE_URL}/${ASSET}" -o "$TMP"; then
   echo "[-] Download failed. Check your connection or visit:"
   echo "    https://github.com/${REPO}/releases/latest"
-  rm -f "$TMP" "$TMP_CHECKSUMS"
   exit 1
 fi
 
-curl -fsSL "${BASE_URL}/checksums.txt" -o "$TMP_CHECKSUMS"
+if ! curl "${CURL_OPTS[@]}" "${BASE_URL}/checksums.txt" -o "$TMP_CHECKSUMS"; then
+  echo "[-] Could not fetch checksums.txt. Aborting (refusing to install unverified binary)."
+  exit 1
+fi
 
 # ── Verify checksum ──────────────────────────────────────────────────────────
 echo "[*] Verifying checksum..."
-EXPECTED="$(grep "${ASSET}" "$TMP_CHECKSUMS" | awk '{print $1}')"
+EXPECTED="$(grep -E "[[:space:]]${ASSET}\$" "$TMP_CHECKSUMS" | awk '{print $1}')"
 
 if [ -z "$EXPECTED" ]; then
   echo "[-] Checksum entry not found for ${ASSET}. Aborting."
-  rm -f "$TMP" "$TMP_CHECKSUMS"
   exit 1
 fi
 
@@ -80,15 +88,13 @@ else
 fi
 
 if [ "$EXPECTED" != "$ACTUAL" ]; then
-  echo "[-] Checksum mismatch — download may be corrupted. Aborting."
-  rm -f "$TMP" "$TMP_CHECKSUMS"
+  echo "[-] Checksum mismatch — download may be corrupted or tampered with. Aborting."
   exit 1
 fi
 echo "[+] Checksum OK"
 
 # ── Install ──────────────────────────────────────────────────────────────────
 chmod +x "$TMP"
-rm -f "$TMP_CHECKSUMS"
 
 if [ "$NEEDS_SUDO" = "1" ]; then
   echo "[*] Installing to ${INSTALL_PATH} (requires sudo)..."

@@ -11,6 +11,7 @@ import (
 	"github.com/bryanparreira/davoid/internal/engagement"
 	"github.com/bryanparreira/davoid/internal/modules/ui"
 	"github.com/bryanparreira/davoid/internal/nmaputil"
+	"github.com/bryanparreira/davoid/internal/notify"
 	"github.com/bryanparreira/davoid/internal/targets"
 )
 
@@ -154,6 +155,11 @@ loop:
 						engagement.LogFinding(eng.ID, "scanner", host.IP,
 							fmt.Sprintf("%s on port %d/%s — %s", c.id, p.Port, p.Proto, svc),
 							c.desc, sev, c.id)
+						if sev == "CRITICAL" {
+							notify.Fire(notify.EventFindingCritical,
+								fmt.Sprintf("Critical CVE on %s", host.IP),
+								fmt.Sprintf("%s — %s on port %d/%s (score %.1f)", c.id, svc, p.Port, p.Proto, c.score))
+						}
 					}
 				}
 			}

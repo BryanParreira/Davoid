@@ -14,6 +14,7 @@ import (
 	"github.com/bryanparreira/davoid/internal/engagement"
 	"github.com/bryanparreira/davoid/internal/modules/ui"
 	"github.com/bryanparreira/davoid/internal/nmaputil"
+	"github.com/bryanparreira/davoid/internal/notify"
 	"github.com/bryanparreira/davoid/internal/targets"
 	"github.com/bryanparreira/davoid/internal/vault"
 )
@@ -92,6 +93,11 @@ func Run() error {
 		}
 		fmt.Printf("%s  [%s] %s/%s — %s\n",
 			ui.Green.Render(icon), r.severity, r.port, r.service, r.detail)
+		if r.critical {
+			notify.Fire(notify.EventFindingCritical,
+				fmt.Sprintf("Critical finding on %s", target),
+				fmt.Sprintf("%s/%s — %s", r.port, r.service, r.detail))
+		}
 	}
 	if len(probeResults) == 0 {
 		ui.Info("No services responded to automated probes.")
@@ -150,6 +156,11 @@ Be concise — one paragraph per finding, max 5 findings.
 			engagement.LogFinding(eng.ID, "god_mode", target,
 				fmt.Sprintf("Correlated: %s/%s — %s", v.port, v.service, v.finding[:min(len(v.finding), 60)]),
 				v.finding, v.severity, v.cve)
+		}
+		if v.severity == "CRITICAL" {
+			notify.Fire(notify.EventFindingCritical,
+				fmt.Sprintf("Critical CVE on %s", target),
+				fmt.Sprintf("%s/%s — %s (%s)", v.port, v.service, v.finding, v.cve))
 		}
 	}
 	if len(vulns) == 0 {

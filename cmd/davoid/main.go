@@ -68,7 +68,7 @@ func launchTUI() error {
 	return nil
 }
 
-var version = "2.9.3" // overridden by -ldflags "-X main.version=..."
+var version = "2.9.4" // overridden by -ldflags "-X main.version=..."
 
 var rootCmd = &cobra.Command{
 	Use:   "davoid",
